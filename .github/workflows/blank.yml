@@ -1,0 +1,91 @@
+name: AxolotlVM Setup
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 */6 * * *" # runs every 6 hours to keep VM alive
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v3
+
+      # ---------- Hostname ----------
+      - name: Change Hostname
+        run: sudo hostnamectl set-hostname axolotlvm
+
+      # ---------- System Update ----------
+      - name: Update System
+        run: sudo apt-get update -y && sudo apt-get upgrade -y
+
+      # ---------- Install Tools ----------
+      - name: Install Essentials
+        run: sudo apt-get install -y curl wget jq dropbear
+
+      # ---------- Set Root Password ----------
+      - name: Set Root Password
+        run: echo "root:root" | sudo chpasswd
+
+      # ---------- Playit IPv4 Tunnel ----------
+      - name: Install Playit
+        run: |
+          sudo mkdir -p /opt/playit
+          cd /opt/playit
+          sudo wget https://github.com/playit-cloud/playit-agent/releases/download/v0.15.26/playit-linux-amd64 -O playit
+          sudo chmod +x playit
+          cat <<EOF | sudo tee /etc/systemd/system/playit.service
+          [Unit]
+          Description=Playit.gg Tunnel
+          After=network.target
+
+          [Service]
+          ExecStart=/opt/playit/playit
+          Restart=always
+          User=root
+          WorkingDirectory=/opt/playit
+
+          [Install]
+          WantedBy=multi-user.target
+          EOF
+          sudo systemctl daemon-reload
+          sudo systemctl enable playit
+          sudo systemctl start playit
+          echo "Playit is running. Use: journalctl -u playit -f to see your IPv4 + port"
+
+      # ---------- SSHx Fallback ----------
+      - name: Install SSHx Fallback
+        run: |
+          curl -sSf https://sshx.io/get | sh || true
+          echo "If Playit IPv4 doesn't work, use the SSHx link above."
+
+      # ---------- DuckDNS Setup ----------
+      - name: Setup DuckDNS
+        run: |
+          echo "Updating DuckDNS..."
+          mkdir -p duckdns
+          echo 'url="https://www.duckdns.org/update?domains=${{ secrets.DUCKDNS_DOMAIN }}&token=${{ secrets.DUCKDNS_TOKEN }}&ip="' > duckdns/duck.sh
+          chmod 700 duckdns/duck.sh
+          (crontab -l 2>/dev/null; echo "*/5 * * * * ~/duckdns/duck.sh >/dev/null 2>&1") | crontab -
+
+      # ---------- Keepalive ----------
+      - name: Keepalive
+        run: |
+          echo "Starting keepalive loop..."
+          while true; do
+            echo "AxolotlVM alive at $(date)"
+            sleep 300
+          done &
+
+      # ---------- Backup ----------
+      - name: Backup Important Data
+        run: |
+          mkdir -p ~/backups
+          tar -czf ~/backups/axolotlvm-$(date +%F).tar.gz /var/lib/pterodactyl || true
+
+      # ---------- Schedule Cleanup ----------
+      - name: Cleanup Old Backups
+        run: |
+          ls -tp ~/backups/ | grep -v '/$' | tail -n +6 | xargs -I {} rm -- ~/backups/{}
+          
